@@ -15,6 +15,7 @@ export interface SingleLineDrawing {
   height: number;
   blocks: { x:number; y:number; width:number; height:number }[];
   netSegments: DiagramNetSegment[];
+  supplements?: { title: string; headers: string[]; rows: string[][] }[];
 }
 
 const xml = (value:unknown):string => String(value ?? '').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/g,'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'}[c]!));
@@ -327,7 +328,7 @@ function renderForest(forest:Forest,topology:BoardTopology,data:ProjectData,bloc
 }
 
 /** Pure SVG shared by the application, SVG/PNG export and the PDF. */
-export function buildSingleLineSvg(data:ProjectData,board:Board,combined=false):SingleLineDrawing {
+export function buildSingleLineSvg(data:ProjectData,board:Board,combined=false,clientSheet=false):SingleLineDrawing {
   const boards=combined?data.boards:[board],topology=buildBoardTopology(data,boards);
   const relevant=new Set<string>();
   for(const bus of topology.buses)relevant.add(bus.netId);
@@ -376,8 +377,9 @@ export function buildSingleLineSvg(data:ProjectData,board:Board,combined=false):
     forests.push(forest);width=Math.max(width,forest.width);y+=forest.height;
   }
   const blocks:SingleLineDrawing['blocks']=[...overviewBlocks],netSegments:DiagramNetSegment[]=[];
-  let content=overview+forests.map(forest=>renderForest(forest,topology,data,blocks,netNames,netSegments)).join('');
-  if(!nets.length) {content+=text(MARGIN,y+30,t(topology.devices.length?'Nincs megadott kapcsolat':'Nincs készülék az elosztóban'),15,600); y+=80;}
+  const parts = [overview, ...forests.map(forest => renderForest(forest,topology,data,blocks,netNames,netSegments))].filter(Boolean);
+  if(!nets.length) {parts.push(text(MARGIN,y+30,t(topology.devices.length?'Nincs megadott kapcsolat':'Nincs készülék az elosztóban'),15,600)); y+=80;}
+  let content = clientSheet ? parts.map(part => `<g data-section="">${part}</g>`).join('') : parts.join('');
   // The complete connection table is an exact record of physical wires and
   // circuit terminals, including loops and multiple parallel wires. It never
   // invents a source direction or merges unconnected conductor nets.
@@ -398,6 +400,21 @@ export function buildSingleLineSvg(data:ProjectData,board:Board,combined=false):
   for(const item of topology.circuits)for(const conflict of item.unresolved)records.push({id:`unresolved:${item.circuit.id}:${conflict.boardId}:${conflict.conductor}`,kind:t('Tisztázandó'),from:`${item.circuit.code} · ${conflict.conductor}`,to:conflict.endpoints.map(endpoint=>endpointLabel(data,endpoint)).join(' / '),detail:t('Korábbi fázisbekötés tisztázandó az elosztón.'),error:true});
   for(const forest of forests)for(const [index,edge] of forest.refs.entries())records.push({id:`pole:${edge.id}`,kind:`${t('Hurok')} ${forest.section}-${index+1}`,from:endpointLabel(data,edge.pole.top.endpoint),to:endpointLabel(data,edge.pole.bottom.endpoint),detail:`${netNames.get(edge.a)??'?'} ↔ ${netNames.get(edge.b)??'?'}`,error:false});
   for(const item of topology.devices.filter(device=>device.poleDefinition!=='explicit' && device.poleDefinition!=='verified-product'))for(const pole of item.poles)if(relevant.has(pole.top.netId)||relevant.has(pole.bottom.netId))records.push({id:`uncertain-pole:${item.device.id}:${pole.pole}`,kind:t('Pólusadat tisztázandó'),from:endpointLabel(data,pole.top.endpoint),to:endpointLabel(data,pole.bottom.endpoint),detail:t('Pólusadat nincs megerősítve – állítsd be a készüléknél.'),error:true});
+  if (clientSheet) {
+    const supplements: NonNullable<SingleLineDrawing['supplements']> = [];
+    const omitted = forests.some(forest => forest.omitted);
+    const extra = records.filter(record => omitted || record.error || record.id.startsWith('pole:'));
+    if (extra.length) supplements.push({ title:t('Elosztói kapcsolatok'), headers:['Típus','Egyik végpont','Másik végpont','Adatok'],
+      rows:extra.map(record => [record.kind,record.from,record.to,record.detail]) });
+    if (omitted) supplements.push({ title:t('Hálózatok és készülékpólusok'), headers:['Hálózat','Kapcsok','Vezető','Adatok'], rows:[
+      ...nets.map(net => [netNames.get(net.id) ?? '', net.terminals.map(item => endpointLabel(data,item.endpoint)).join(' · '),
+        net.conductors.join(' / '), net.sources.map(source => sourceName(source,topology,data)).join(' · ')]),
+      ...edges.map(edge => [t('Készülékpólus'),endpointLabel(data,edge.pole.top.endpoint),endpointLabel(data,edge.pole.bottom.endpoint),`${netNames.get(edge.a) ?? '?'} ↔ ${netNames.get(edge.b) ?? '?'}`]),
+    ] });
+    if (topology.issues.length) supplements.push({ title:t('Kapcsolati jelzések'), headers:['Jelzés'], rows:topology.issues.map(issue => [issue.message]) });
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${y}" font-family="Arial, sans-serif">${content}</svg>`;
+    return { svg, width, height:y, blocks, netSegments, supplements };
+  }
   const tableWidth=Math.max(716,width-MARGIN*2), cols=[120,210,210,tableWidth-540];
   const colx=[MARGIN,MARGIN+cols[0],MARGIN+cols[0]+cols[1],MARGIN+cols[0]+cols[1]+cols[2]];
   y+=24;content+=text(MARGIN,y,t('Elosztói kapcsolatok'),15,700);y+=14;

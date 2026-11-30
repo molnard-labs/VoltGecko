@@ -20,6 +20,9 @@ import { circuitBelongsToBoard } from '../data/circuitBoardAssociation';
 import { getCircuitPhaseConnections } from '../data/circuitPhaseConnections';
 import { circuitPhaseConnectionLabel } from './circuitPhaseLabels';
 import { boardImage } from '../products/boardImage';
+import { printClientCabinet, compactRating } from './clientCabinetPdf';
+import type { CabinetPicture } from './clientCabinetPdf';
+import { printClientDiagram } from './clientDiagramPdf';
 import { loadPhases } from '../data/projectPhases';
 
 type Audience = 'client' | 'professional';
@@ -117,8 +120,14 @@ export async function buildPdf(doc: ProjectDocument, audience: Audience): Promis
   function text(value: string, x: number, atY: number, size = 9, color = INK) {
     pdf.setFont('NotoSans'); pdf.setFontSize(size); pdf.setTextColor(color); pdf.text(value, x, atY);
   }
-  function page(title: string, subtitle = '') {
-    if (pageStarted) pdf.addPage('a3', 'landscape');
+  let tableOnPage = false;
+  const sheetSizes: {w:number; h:number}[] = [];
+  function page(title: string, subtitle = '', format:'a3'|'a2'='a3') {
+    tableOnPage = false;
+    const w = format === 'a2' ? 594 : PAGE_W;
+    sheetSizes.push({ w, h:format === 'a2' ? 420 : PAGE_H });
+    if (pageStarted) pdf.addPage(format, 'landscape');
+    if (audience === 'client' && pdf.outline?.add) pdf.outline.add(null,title,{pageNumber:sheetSizes.length});
     pageStarted = true;
     pdf.setFillColor(TEAL); pdf.rect(MARGIN, 16, 2, 13, 'F');
     text(shortText(pdf, doc.data.name, WIDTH - 10, 16), MARGIN + 7, 22, 16);
@@ -126,7 +135,7 @@ export async function buildPdf(doc: ProjectDocument, audience: Audience): Promis
     text(shortText(pdf, title, WIDTH, 12), MARGIN, 41, 12);
     const meta = [subtitle, doc.data.site, doc.data.client && t('Megrendelő: {client}', { client: doc.data.client })].filter(Boolean).join('  ·  ');
     if (meta) text(shortText(pdf, meta.replace(/\s+/g, ' '), WIDTH, 8), MARGIN, 48, 8, MUTED);
-    pdf.setDrawColor(RULE); pdf.setLineWidth(0.25); pdf.line(MARGIN, 52, PAGE_W - MARGIN, 52);
+    pdf.setDrawColor(RULE); pdf.setLineWidth(0.25); pdf.line(MARGIN, 52, w - MARGIN, 52);
     y = 61;
   }
 
@@ -140,6 +149,34 @@ export async function buildPdf(doc: ProjectDocument, audience: Audience): Promis
     if (!context) throw new Error(t('A PDF rajzjele nem renderelhető.'));
     context.drawImage(image, 0, 0); const data = canvas.toDataURL('image/png');
     iconCache.set(key, data); return data;
+  }
+
+  const cabinetPictures = new Map<string, Promise<CabinetPicture | undefined>>();
+  function cabinetPicture(source:string) {
+    let result = cabinetPictures.get(source);
+    if (!result) {
+      result = (async () => {
+        const canvas = await rasterAsset({id:'', name:'', mime:'', data:source}, 420);
+        try {
+          const context = canvas.getContext('2d')!;
+          const pixels = context.getImageData(0,0,canvas.width,canvas.height).data;
+          let x0=canvas.width, y0=canvas.height, x1=-1, y1=-1;
+          for(let y=0;y<canvas.height;y++) for(let x=0;x<canvas.width;x++) {
+            const i=4*(y*canvas.width+x);
+            if (Math.min(pixels[i],pixels[i+1],pixels[i+2])<238) {
+              x0=Math.min(x,x0); x1=Math.max(x,x1); y0=Math.min(y,y0); y1=Math.max(y,y1);
+            }
+          }
+          if (x1<x0) return undefined;
+          const cropped = document.createElement('canvas');
+          cropped.width=x1-x0+1; cropped.height=y1-y0+1;
+          cropped.getContext('2d')!.drawImage(canvas,x0,y0,cropped.width,cropped.height,0,0,cropped.width,cropped.height);
+          return {data:cropped.toDataURL('image/png'),aspect:cropped.width/cropped.height};
+        } finally { canvas.width=0; canvas.height=0; }
+      })().catch(() => undefined);
+      cabinetPictures.set(source,result);
+    }
+    return result;
   }
 
   function deviceRaster(asset: Asset, rotation: number, opacity: number): Promise<PlanRaster> {
@@ -342,27 +379,38 @@ export async function buildPdf(doc: ProjectDocument, audience: Audience): Promis
     }
   }
 
-  function table(title: string, headers: string[], widths: number[], rows: string[][], subtitle = '') {
+  function table(title: string, headers: string[], widths: number[], rows: string[][], subtitle = '', attach = false) {
     function header() {
+      tableOnPage = true;
       pdf.setFillColor('#edf4f4'); pdf.rect(MARGIN, y - 4.6, WIDTH, 9.3, 'F');
       let x = MARGIN;
       headers.forEach((label, index) => { text(t(label), x + 2, y + 0.8, 8, TEAL); x += widths[index]; });
       y += 10;
     }
-    page(title, subtitle); header();
+    if (attach && tableOnPage && y + 38 < 278) {
+      y += 6; text(title, MARGIN,y,11); y+=8;
+      if(subtitle) {
+        pdf.setFontSize(8);
+        const lines = pdf.splitTextToSize(subtitle,WIDTH) as string[];
+        text(lines.join('\n'),MARGIN,y,8,MUTED); y+=lines.length*4+3;
+      }
+    } else page(title, subtitle);
+    header();
     if (!rows.length) { text(t('Nincs rögzített adat.'), MARGIN + 2, y + 4, 9, MUTED); return; }
+    const compact = audience === 'client', size = compact ? 9 : 8;
+    const minHeight = compact ? 7.1 : 9, padding = compact ? 2.3 : 3.5;
     rows.forEach((row, rowIndex) => {
-      pdf.setFontSize(8);
+      pdf.setFontSize(size);
       const cells = widths.map((width, index) => pdf.splitTextToSize(String(row[index] || '—'), width - 4) as string[]);
       const totalLines = Math.max(...cells.map(lines => lines.length));
       let offset = 0;
       while (offset < totalLines) {
-        if (y + 9 > 278) { page(t('{title} · folytatás', { title }), subtitle); header(); }
+        if (y + minHeight > 278) { page(t('{title} · folytatás', { title }), subtitle); header(); }
         const count = Math.min(totalLines - offset, Math.max(1, Math.floor((278 - y - 4) / 4.2)));
-        const height = Math.max(9, count * 4.2 + 3.5);
+        const height = Math.max(minHeight, count * 4.2 + padding);
         if (rowIndex % 2 === 1) { pdf.setFillColor('#f7fafa'); pdf.rect(MARGIN, y - 3.6, WIDTH, height, 'F'); }
         let x = MARGIN;
-        cells.forEach((lines, index) => { const segment = lines.slice(offset, offset + count); if (segment.length) text(segment.join('\n'), x + 2, y, 8); x += widths[index]; });
+        cells.forEach((lines, index) => { const segment = lines.slice(offset, offset + count); if (segment.length) text(segment.join('\n'), x + 2, y, size); x += widths[index]; });
         pdf.setDrawColor(RULE); pdf.setLineWidth(0.15); pdf.line(MARGIN, y - 3.6 + height, PAGE_W - MARGIN, y - 3.6 + height);
         y += height; offset += count;
       }
@@ -374,43 +422,75 @@ export async function buildPdf(doc: ProjectDocument, audience: Audience): Promis
 
   for (const board of doc.data.boards) {
     const boardSubtitle = [t('Elosztó · modulkiosztás'), board.product?.reference].filter(Boolean).join(' · ');
-    page(board.name, boardSubtitle);
+    const client = audience === 'client';
     const issues = getBoardIssues(board, doc.data.devices);
-    for (const row of board.rows) {
-      if (y + 53 > 274) page(t('{title} · folytatás', { title: board.name }), boardSubtitle);
-      const used = row.placements.reduce((sum, placement) => sum + (deviceMap.get(placement.deviceId)?.moduleWidth ?? 1), 0);
-      text(t('{row} · {used} / {capacity} modul', { row: row.name, used, capacity: row.capacity }), MARGIN, y, 10);
-      const atY = y + 5, height = 29, moduleW = WIDTH / row.capacity;
-      pdf.setFillColor('#f3f6f6'); pdf.setDrawColor(RULE); pdf.rect(MARGIN, atY, WIDTH, height, 'FD');
-      for (let n = 1; n < row.capacity; n++) { pdf.setLineWidth(0.15); pdf.line(MARGIN + n * moduleW, atY, MARGIN + n * moduleW, atY + height); }
-      for (const placement of row.placements) {
-        const device = deviceMap.get(placement.deviceId); if (!device) continue;
-        const start = Math.max(0, placement.start), end = Math.min(row.capacity, placement.start + (device.moduleWidth ?? 1));
-        if (end <= start) continue;
-        const x = MARGIN + start * moduleW, w = (end - start) * moduleW;
-        const invalid = issues.some(issue => issue.deviceId === device.id && issue.rowId === row.id);
-        pdf.setFillColor(invalid ? '#fff0ed' : '#ffffff'); pdf.setDrawColor(invalid ? '#ca4838' : '#9dbbbd'); pdf.rect(x + 0.3, atY + 0.6, Math.max(0.2, w - 0.6), height - 1.2, 'FD');
-        pdf.setFontSize(8); text(shortText(pdf, device.code, Math.max(0, w - 2)), x + 1, atY + 6, 8);
-        pdf.setFillColor(invalid ? '#ca4838' : TEAL); pdf.roundedRect(x + w * 0.37, atY + 10, Math.max(0.2, w * 0.26), 6, 0.4, 0.4, 'F');
-        pdf.setFontSize(6.5); text(shortText(pdf, device.rating || deviceLabel(device), Math.max(0, w - 2)), x + 1, atY + 24, 6.5, MUTED);
+    if (client) {
+      await printClientCabinet({pdf, doc, data:boardData, board, issues, newPage:()=>page(board.name,boardSubtitle),
+        picture:cabinetPicture, short:(v,w,size)=>shortText(pdf,v,w,size)});
+    } else {
+      page(board.name, boardSubtitle);
+      for (const row of board.rows) {
+        if (y + 53 > 274) page(t('{title} · folytatás', { title: board.name }), boardSubtitle);
+        const used = row.placements.reduce((sum, placement) => sum + (deviceMap.get(placement.deviceId)?.moduleWidth ?? 1), 0);
+        text(t('{row} · {used} / {capacity} modul', { row: row.name, used, capacity: row.capacity }), MARGIN, y, 10);
+        const atY = y + 5, height = 29, moduleW = WIDTH / row.capacity;
+        pdf.setFillColor('#f3f6f6'); pdf.setDrawColor(RULE); pdf.rect(MARGIN, atY, WIDTH, height, 'FD');
+        for (let n = 1; n < row.capacity; n++) { pdf.setLineWidth(0.15); pdf.line(MARGIN + n * moduleW, atY, MARGIN + n * moduleW, atY + height); }
+        for (const placement of row.placements) {
+          const device = deviceMap.get(placement.deviceId); if (!device) continue;
+          const start = Math.max(0, placement.start), end = Math.min(row.capacity, placement.start + (device.moduleWidth ?? 1));
+          if (end <= start) continue;
+          const x = MARGIN + start * moduleW, w = (end - start) * moduleW;
+          const invalid = issues.some(issue => issue.deviceId === device.id && issue.rowId === row.id);
+          pdf.setFillColor(invalid ? '#fff0ed' : '#ffffff'); pdf.setDrawColor(invalid ? '#ca4838' : '#9dbbbd'); pdf.rect(x + 0.3, atY + 0.6, Math.max(0.2, w - 0.6), height - 1.2, 'FD');
+          pdf.setFontSize(8); text(shortText(pdf, device.code, Math.max(0, w - 2)), x + 1, atY + 6, 8);
+          pdf.setFillColor(invalid ? '#ca4838' : TEAL); pdf.roundedRect(x + w * 0.37, atY + 10, Math.max(0.2, w * 0.26), 6, 0.4, 0.4, 'F');
+          pdf.setFontSize(6.5); text(shortText(pdf, device.rating || deviceLabel(device), Math.max(0, w - 2)), x + 1, atY + 24, 6.5, MUTED);
+        }
+        for (let n = 0; n < row.capacity; n += row.capacity > 36 ? 5 : 1) text(String(n + 1), MARGIN + n * moduleW + 0.8, atY + height + 4, 6.5, MUTED);
+        y += 51;
       }
-      for (let n = 0; n < row.capacity; n += row.capacity > 36 ? 5 : 1) text(String(n + 1), MARGIN + n * moduleW + 0.8, atY + height + 4, 6.5, MUTED);
-      y += 51;
+    }
+    const boardCircuits: { circuit:Circuit; connection:CircuitBoardConnection }[] = boardData.circuits.filter(circuit => circuitBelongsToBoard(boardData,circuit,board.id))
+      .map(circuit => ({circuit,connection:circuit.boardConnections?.find(item => item.boardId === board.id) ?? {boardId:board.id,terminals:[]}}));
+    function phaseLoads() {
+      const loads=getPhaseLoads(doc.data,board),factor=board.wiring?.demandFactor??1;
+      const shownPhases = loadPhases(doc.data, loads);
+      const phaseWidth = 180 / shownPhases.length;
+      table(t('{board} · fázisterhelés',{board:board.name}),[...shownPhases.map(phase => `${phase} (W)`),'Nincs kiosztva (W)','Egyidejű teljesítmény (W)'],[...shownPhases.map(() => phaseWidth),90,114],[[...shownPhases.map(phase => loads[phase]),loads.unassignedW,loads.totalW*factor].map(value=>value.toLocaleString(locale,{maximumFractionDigits:1}))],[t('A rögzített fogyasztói adatok összege; a tényező nem módosítja az egyedi áramköröket.'),t('Több kiválasztott fázisnál a teljesítmény a fázisonkénti megosztás megadása nélkül kiosztatlan marad.')].join(' '),client);
+    }
+    let supplements: ReturnType<typeof buildSingleLineSvg>['supplements'];
+    if (client) {
+      if (hasBoardDiagramContent(board,boardData.devices,boardCircuits.map(item=>item.connection))) {
+        const drawing=buildSingleLineSvg(boardData,board,false,true);
+        page(t('Egyvonalas kapcsolási rajz'),board.name,'a2');
+        printClientDiagram(pdf,drawing,{x:MARGIN,y:58,w:594-2*MARGIN,h:344});
+        supplements=drawing.supplements;
+      }
+      const connections=boardCircuits.map(({circuit,connection})=>{
+        const entries=(which:(conductor:string)=>boolean) => [
+          ...connection.terminals.filter(item=>which(item.conductor)).map(item=>`${item.conductor} · ${wiringEndpointLabel(boardData,item.endpoint)}`),
+          ...(connection.legacyTerminalConflicts ?? []).filter(item=>which(item.conductor)).map(item=>`${t('Tisztázandó')} · ${item.conductor} · ${item.endpoints.map(e=>wiringEndpointLabel(boardData,e)).join(' / ')}`),
+        ].join('\n');
+        return [circuit.code,circuit.name,entries(c=>/^L[123]?$/.test(c)),entries(c=>c==='N'),entries(c=>c==='PE'),entries(c=>!/^L[123]?$/.test(c)&&c!=='N'&&c!=='PE'),circuitCableLabel(circuit)];
+      });
+      const other=connections.some(row=>row[5]);
+      if(connections.length) table(t('Áramkörök és csatlakozások'),['Áramkör','Megnevezés','Fázisbekötés','N','PE',...(other?['Egyéb vezető']:[]),'Kábel / vezeték'],
+        other?[24,62,62,48,48,48,92]:[24,70,67,55,55,113],connections.map(row=>other?row:row.filter((_,i)=>i!==5)),board.name);
+      if(board.wiring && (connections.length || board.wiring.infeeds.length)) phaseLoads();
     }
     const boardRows: string[][] = [];
-    for (const row of board.rows) for (const placement of row.placements) {
+    for (const row of board.rows) for (const placement of [...row.placements].sort((a,b)=>a.start-b.start)) {
       const device = deviceMap.get(placement.deviceId); if (!device) continue;
-      const circuits = boardData.circuits.filter(circuit => circuit.id === device.circuitId ||
+      const circuits = boardData.circuits.filter(circuit => (!client && circuit.id === device.circuitId) ||
         getCircuitPhaseConnections(boardData,circuit).some(item =>
           item.kind === 'connected' && item.boardId === board.id && item.endpoint.kind === 'device' && item.endpoint.deviceId === device.id
         )).map(circuit => circuit.code).join(', ');
-      boardRows.push([row.name, String(placement.start + 1), String(device.moduleWidth ?? 1), device.code, `${device.name}\n${deviceLabel(device)}`, device.rating || '', circuits, device.model]);
+      boardRows.push([row.name, (placement.start + 1).toLocaleString(locale), (device.moduleWidth ?? 1).toLocaleString(locale), device.code, `${device.name}\n${deviceLabel(device)}`, client ? [...new Set([compactRating(device),device.rating].filter(Boolean))].join('\n') : device.rating || '', circuits, device.model]);
     }
-    table(t('{board} · készülékjegyzék', { board: board.name }), ['Sor', 'Kezdőhely', 'Modul', 'Azonosító', 'Készülék', 'Névleges adat', 'Áramkör', 'Típus / modell'], [35, 25, 20, 46, 96, 55, 35, 72], boardRows);
+    if (!client || boardRows.length) table(t('{board} · készülékjegyzék', { board: board.name }), ['Sor', 'Kezdőhely', 'Modul', 'Azonosító', 'Készülék', 'Névleges adat', 'Áramkör', 'Típus / modell'], [35, 25, 20, 46, 96, 55, 35, 72], boardRows);
     const accessories = doc.data.devices.filter(device => device.boardId === board.id && device.product?.mounting === 'accessory');
-    if (accessories.length) table(t('{board} · tartozékjegyzék', { board: board.name }), ['Azonosító', 'Cikkszám', 'Készülék', 'Mennyiség', 'Megjegyzés'], [35, 45, 104, 30, 170], accessories.map(device => [device.code, device.product!.reference, device.name, `${(device.quantity ?? 1).toLocaleString(locale)} ${t('db')}`, [device.product?.description?.[getLanguage()], device.notes].filter(Boolean).join('\n')]), board.product?.reference);
-    const boardCircuits: { circuit:Circuit; connection:CircuitBoardConnection }[] = boardData.circuits.filter(circuit => circuitBelongsToBoard(boardData,circuit,board.id))
-      .map(circuit => ({circuit,connection:circuit.boardConnections?.find(item => item.boardId === board.id) ?? {boardId:board.id,terminals:[]}}));
+    if (accessories.length) table(t('{board} · tartozékjegyzék', { board: board.name }), ['Azonosító', 'Cikkszám', 'Készülék', 'Mennyiség', 'Megjegyzés'], [35, 45, 104, 30, 170], accessories.map(device => [device.code, device.product!.reference, device.name, `${(device.quantity ?? 1).toLocaleString(locale)} ${t('db')}`, [device.product?.description?.[getLanguage()], device.notes].filter(Boolean).join('\n')]), board.product?.reference,client && !!boardRows.length);
     const circuitConnections = boardCircuits.flatMap(({circuit,connection}) => {
       const prefix = [`${circuit.code} · ${circuit.name}`];
       const assigned = connection.terminals.map(item => [...prefix, item.conductor, wiringEndpointLabel(boardData,item.endpoint)]);
@@ -419,10 +499,10 @@ export async function buildPdf(doc: ProjectDocument, audience: Audience): Promis
       ]);
       return assigned.length || conflicts.length ? [...assigned,...conflicts] : [[...prefix,'',t('Nincs hozzárendelve')]];
     });
-    if (circuitConnections.length) table(t('{board} · áramköri csatlakozások', { board: board.name }),
+    if (!client && circuitConnections.length) table(t('{board} · áramköri csatlakozások', { board: board.name }),
       ['Áramkör', 'Vezető', 'Kapocs'], [140, 50, 194], circuitConnections);
     if (issues.length) table(t('{board} · ellenőrzendő jelzések', { board: board.name }), ['Sor', 'Jelzés'], [55, WIDTH - 55], issues.map(issue => [board.rows.find(row => row.id === issue.rowId)?.name || '', issue.message]));
-    if (hasBoardDiagramContent(board,boardData.devices,boardCircuits.map(item=>item.connection))) {
+    if (!client && hasBoardDiagramContent(board,boardData.devices,boardCircuits.map(item=>item.connection))) {
       const drawing=buildSingleLineSvg(boardData,board);
       // Keep schematic text readable on A3, tiling large diagrams instead of shrinking them.
       const mmPerUnit=.26, tileWidth=WIDTH/mmPerUnit, tileHeight=210/mmPerUnit;
@@ -451,6 +531,8 @@ export async function buildPdf(doc: ProjectDocument, audience: Audience): Promis
           pdf.text(label,lx+0.7,ly+2.15);
         }
       }
+    }
+    if(board.connections?.length || !client) {
       if(board.connections?.length) table(t('{board} · elosztókapcsolatok',{board:board.name}),['Kiinduló eszköz','Cél eszköz'],[WIDTH/2,WIDTH/2],board.connections.map(connection=>[
         connection.fromDeviceId?`${deviceMap.get(connection.fromDeviceId)?.code??'?'} · ${deviceMap.get(connection.fromDeviceId)?.name??'?'}`:board.supplyLabel||t('Külső betáplálás'),
         `${deviceMap.get(connection.toDeviceId)?.code??'?'} · ${deviceMap.get(connection.toDeviceId)?.name??'?'}`,
@@ -459,15 +541,15 @@ export async function buildPdf(doc: ProjectDocument, audience: Audience): Promis
       if(connectionIssues.length)table(t('Kapcsolati jelzések'),['Jelzés'],[WIDTH],connectionIssues.map(issue=>[issue.message]));
     }
     if(board.wiring){
-      if(board.wiring.wires.length)table(t('{board} · kapocshuzalozás',{board:board.name}),['Azonosító','Végpont A','Végpont B','Kábel / vezeték','Megjegyzés'],[35,95,95,89,70],board.wiring.wires.map(wire=>[wire.id,wiringEndpointLabel(doc.data,wire.from),wiringEndpointLabel(doc.data,wire.to),cableLabel(wire.cable),wire.label??'']));
-      if(board.wiring.buses.length)table(t('{board} · sínkiosztás',{board:board.name}),['Sín','Vezető','Kapcsok','Kapocskiosztás'],[70,35,30,249],board.wiring.buses.map(bus=>[bus.name,bus.conductor,String(bus.capacity),bus.terminalLabels.map((label,index)=>label?`${index+1}: ${label}`:'').filter(Boolean).join('\n')]));
-      if(board.wiring.infeeds.length)table(t('{board} · betáplálások',{board:board.name}),['Megnevezés','Pólusok','Kábel / vezeték'],[100,80,204],board.wiring.infeeds.map(infeed=>[infeed.name,[infeed.poles.join(' / '),infeed.currentA !== undefined ? `${infeed.currentA} A` : ''].filter(Boolean).join(' · '),cableLabel(infeed.cable)]));
-      const loads=getPhaseLoads(doc.data,board),factor=board.wiring.demandFactor??1;
-      const shownPhases = loadPhases(doc.data, loads);
-      const phaseWidth = 180 / shownPhases.length;
-      table(t('{board} · fázisterhelés',{board:board.name}),[...shownPhases.map(phase => `${phase} (W)`),'Nincs kiosztva (W)','Egyidejű teljesítmény (W)'],[...shownPhases.map(() => phaseWidth),90,114],[[...shownPhases.map(phase => loads[phase]),loads.unassignedW,loads.totalW*factor].map(value=>value.toLocaleString(locale,{maximumFractionDigits:1}))],[t('A rögzített fogyasztói adatok összege; a tényező nem módosítja az egyedi áramköröket.'),t('Több kiválasztott fázisnál a teljesítmény a fázisonkénti megosztás megadása nélkül kiosztatlan marad.')].join(' '));
+      if(board.wiring.wires.length)table(t('{board} · kapocshuzalozás',{board:board.name}),['Azonosító','Végpont A','Végpont B','Kábel / vezeték','Megjegyzés'],client?[93,85,85,67,54]:[35,95,95,89,70],board.wiring.wires.map(wire=>[wire.id,wiringEndpointLabel(doc.data,wire.from),wiringEndpointLabel(doc.data,wire.to),cableLabel(wire.cable),wire.label??'']));
+      if(board.wiring.buses.length)table(t('{board} · sínkiosztás',{board:board.name}),['Sín','Vezető','Kapcsok','Kapocskiosztás'],[70,35,30,249],board.wiring.buses.map(bus=>[bus.name,bus.conductor,String(bus.capacity),bus.terminalLabels.map((label,index)=>label?`${index+1}: ${label}`:'').filter(Boolean).join(client?' · ':'\n')]),'',client && !!board.wiring.wires.length);
+      if(board.wiring.infeeds.length)table(t('{board} · betáplálások',{board:board.name}),['Megnevezés','Pólusok','Kábel / vezeték'],[100,80,204],board.wiring.infeeds.map(infeed=>[infeed.name,[infeed.poles.join(' / '),infeed.currentA !== undefined ? `${infeed.currentA} A` : ''].filter(Boolean).join(' · '),cableLabel(infeed.cable)]),'',client && !!(board.wiring.wires.length || board.wiring.buses.length));
+      if (!client) phaseLoads();
       const wiringIssues=getWiringIssues(doc.data,board);
       if(wiringIssues.length)table(t('Huzalozási jelzések'),['Jelzés'],[WIDTH],wiringIssues.map(issue=>[issue.message]));
+    }
+    for (const extra of supplements ?? []) {
+      table(extra.title,extra.headers,extra.headers.map(()=>WIDTH/extra.headers.length),extra.rows,board.name,true);
     }
   }
 
@@ -498,9 +580,10 @@ export async function buildPdf(doc: ProjectDocument, audience: Audience): Promis
   const pages = pdf.getNumberOfPages();
   const timestamp = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Europe/Budapest' }).format(new Date());
   for (let i = 1; i <= pages; i++) {
-    pdf.setPage(i); pdf.setDrawColor(RULE); pdf.setLineWidth(0.2); pdf.line(MARGIN, PAGE_H - 12, PAGE_W - MARGIN, PAGE_H - 12);
-    text(`${t(APP.name)} · ${timestamp}`, MARGIN, PAGE_H - 7, 7, MUTED);
-    pdf.setFontSize(7); pdf.setTextColor(MUTED); pdf.text(`${i} / ${pages}`, PAGE_W - MARGIN, PAGE_H - 7, { align: 'right' });
+    const {w,h}=sheetSizes[i-1];
+    pdf.setPage(i); pdf.setDrawColor(RULE); pdf.setLineWidth(0.2); pdf.line(MARGIN, h - 12, w - MARGIN, h - 12);
+    text(`${t(APP.name)} · ${timestamp}`, MARGIN, h - 7, 7, MUTED);
+    pdf.setFontSize(7); pdf.setTextColor(MUTED); pdf.text(`${i} / ${pages}`, w - MARGIN, h - 7, { align: 'right' });
   }
   return pdf.output('blob');
 }

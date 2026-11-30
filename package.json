@@ -35,7 +35,8 @@
     "lucide-react": "^0.468.0",
     "pdfjs-dist": "^6.4.299",
     "react": "^19.2.0",
-    "react-dom": "^19.2.0"
+    "react-dom": "^19.2.0",
+    "svg-pathdata": "6.0.3"
   },
   "devDependencies": {
     "@playwright/test": "^1.56.0",

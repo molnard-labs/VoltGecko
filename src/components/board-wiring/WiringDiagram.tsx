@@ -10,8 +10,7 @@ import { devicePhysicalPoleOrder, effectiveDevicePoles, endpointConductor, wirin
 import { automaticWireRoute } from '../../data/boardWireRouting';
 import type { RoutingTerminal, WiringObstacle } from '../../data/boardWireRouting';
 import { defaultWireColor, GREEN_YELLOW, wireColorAppearance } from '../../data/wireColors';
-import { TRACON_PRODUCTS } from '../../products/tracon';
-import { SCHNEIDER_PRODUCTS } from '../../products/schneider';
+import { cabinetImage } from '../../products/cabinetImage';
 import type {
   Board,
   BoardBus,
@@ -36,14 +35,6 @@ export const CIRCUIT_FIRST_CONNECTOR_Y = 49;
 export const CIRCUIT_CONNECTOR_SPACING = 20;
 export const circuitBoxHeight = (connectorCount: number) =>
   Math.max(76, CIRCUIT_FIRST_CONNECTOR_Y + (connectorCount - 1) * CIRCUIT_CONNECTOR_SPACING + 12);
-
-// Resolve only bundled catalog images by both manufacturer and reference. The
-// catalog uses embedded image data, so the drawing's SVG export remains portable.
-const catalogImages = new Map(
-  [...TRACON_PRODUCTS, ...SCHNEIDER_PRODUCTS]
-    .filter((product) => product.image)
-    .map((product) => [`${product.manufacturer}\0${product.reference}`, { image: product.image!, illustrative: !!product.imageIllustrative }])
-);
 
 type Drag = {
   kind: 'point' | 'segment' | 'label' | 'bus' | 'infeed' | 'infeed-label' | 'circuit';
@@ -724,7 +715,7 @@ export function WiringDiagram({
   };
   const hasIllustrativeImage = [...devicePositions.keys()].some((id) => {
     const product = devicesById.get(id)?.product;
-    return product && catalogImages.get(`${product.manufacturer}\0${product.reference}`)?.illustrative;
+    return cabinetImage(product)?.illustrative;
   });
   const terminal = (endpoint: WiringEndpoint, point: Point, text: string) => {
     const selected = (from && sameEndpoint(from, endpoint)) || (to && sameEndpoint(to, endpoint)),
@@ -924,8 +915,7 @@ export function WiringDiagram({
           const dragging = deviceDrag?.moved && deviceDrag.id === id;
           const invalid = invalidDevices.has(id) || (dragging && !deviceDrag.target);
           const type = device.electrical?.role ?? device.kind;
-          const productImage = device.product
-            ? catalogImages.get(`${device.product.manufacturer}\0${device.product.reference}`) : undefined;
+          const productImage = cabinetImage(device.product);
           const typeLabel = ({ breaker: 'MCB', mcb: 'MCB', rcd: 'RCD', rccb: 'RCCB', rcbo: 'RCBO', spd: 'SPD', main: 'MAIN', terminal: 'XT', meter: 'kWh', contactor: 'KM', mpcb: 'MPCB', blank: '—' } as Record<string, string>)[type] ?? type.toUpperCase();
           const clipId = `${deviceClipId}-${deviceIndex}`;
           return (

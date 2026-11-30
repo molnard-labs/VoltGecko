@@ -1,5 +1,11 @@
 /** System-generated service text only; project content is never translated. */
 export const enServices: Record<string, string> = {
+  'Modulkiosztás': 'Module layout',
+  'Kismegszakítók és áramköreik': 'Circuit breakers and their circuits',
+  '{used} / {capacity} modul': '{used} / {capacity} modules',
+  'A katalógusban családképpel jelölt készülékeket termékcsalád-fotó szemlélteti.': 'Some catalogue images illustrate the product family.',
+  'Áramkörök és csatlakozások': 'Circuits and terminal connections',
+  'Egyéb vezető': 'Other conductor',
   'Kapocsadat a kijelölésen kívül': 'Terminal data outside the selection',
   'Több kiválasztott fázisnál a teljesítmény a fázisonkénti megosztás megadása nélkül kiosztatlan marad.': 'When multiple phases are selected, power remains unallocated unless its distribution across phases is specified.',
   'Kiválasztott vezetők': 'Selected conductors',
